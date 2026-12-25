@@ -1,0 +1,19 @@
+# 本地下载的云端固件与安装包产物
+downloads/
+out/
+*.bin
+*.ipk
+*.itb
+*.img
+*.tar.gz
+
+# 本地临时环境配置（切勿提交密码或密钥）
+.env
+.env.local
+
+# 防止在本地拉取上游 openwrt 源码树阅读时误提交进仓库
+/openwrt/
+/build_dir/
+/staging_dir/
+/dl/
+/tmp/

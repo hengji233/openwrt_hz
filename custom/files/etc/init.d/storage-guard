@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# 在 S11fstab 之后、S19smartdns 之前执行，确保未挂载 U 盘时绝不写爆 NAND /overlay
+START=18
+
+boot() {
+	/usr/libexec/storage-guard 0
+}
+
+start() {
+	/usr/libexec/storage-guard 1
+}

@@ -1,0 +1,82 @@
+#!/bin/sh
+# =====================================================================
+# 方案一：程序归 ROM + 动态数据留 /mnt/sda1 + 拔盘/未挂载自动兜底保护脚本
+# 防止 USB 未挂载时 SmartDNS / PassWall2 向 /mnt/sda1 目录写入导致撑爆 51MB NAND /overlay
+# =====================================================================
+
+MNT_ROOT="/mnt/sda1"
+RELOAD_SERVICES="${1:-0}"
+
+is_mounted() {
+	awk -v mp="$MNT_ROOT" '$2 == mp { found=1 } END { exit !found }' /proc/mounts
+}
+
+CHANGED_SMARTDNS=0
+CHANGED_PW2=0
+
+# 1. PassWall2 Xray 核心始终优先使用机身 /rom 内置的新版 /usr/bin/xray
+if [ -x /usr/bin/xray ] && [ -n "$(uci -q get passwall2.@global_app[0])" ]; then
+	CUR_XRAY="$(uci -q get passwall2.@global_app[0].xray_file)"
+	if [ "$CUR_XRAY" != "/usr/bin/xray" ]; then
+		uci -q set passwall2.@global_app[0].xray_file='/usr/bin/xray'
+		CHANGED_PW2=1
+	fi
+fi
+
+# 2. 根据 /mnt/sda1 实际挂载状态动态切换数据与规则目录
+if is_mounted; then
+	mkdir -p "${MNT_ROOT}/logs/smartdns" "${MNT_ROOT}/xray/rules"
+	# 若新 U 盘尚无规则文件，用机身 ROM 内置规则初始化
+	for dat in geoip.dat geosite.dat; do
+		if [ ! -s "${MNT_ROOT}/xray/rules/${dat}" ] && [ -s "/usr/share/v2ray/${dat}" ]; then
+			cp -f "/usr/share/v2ray/${dat}" "${MNT_ROOT}/xray/rules/${dat}"
+		fi
+	done
+
+	TARGET_SD_LOG="${MNT_ROOT}/logs/smartdns/smartdns.log"
+	TARGET_SD_UI="${MNT_ROOT}/logs/smartdns"
+	TARGET_PW_ASSET="${MNT_ROOT}/xray/rules/"
+	MODE="usb(/mnt/sda1)"
+else
+	mkdir -p /tmp/smartdns-fallback
+	TARGET_SD_LOG="/tmp/smartdns-fallback/smartdns.log"
+	TARGET_SD_UI="/tmp/smartdns-fallback"
+	TARGET_PW_ASSET="/usr/share/v2ray/"
+	MODE="fallback(ROM+/tmp)"
+fi
+
+if [ -n "$(uci -q get smartdns.@smartdns[0])" ]; then
+	if [ "$(uci -q get smartdns.@smartdns[0].log_file)" != "$TARGET_SD_LOG" ]; then
+		uci -q set smartdns.@smartdns[0].log_file="$TARGET_SD_LOG"
+		CHANGED_SMARTDNS=1
+	fi
+	if [ "$(uci -q get smartdns.@smartdns[0].ui_data_dir)" != "$TARGET_SD_UI" ]; then
+		uci -q set smartdns.@smartdns[0].ui_data_dir="$TARGET_SD_UI"
+		CHANGED_SMARTDNS=1
+	fi
+fi
+
+if [ -n "$(uci -q get passwall2.@global_rules[0])" ]; then
+	if [ "$(uci -q get passwall2.@global_rules[0].v2ray_location_asset)" != "$TARGET_PW_ASSET" ]; then
+		uci -q set passwall2.@global_rules[0].v2ray_location_asset="$TARGET_PW_ASSET"
+		CHANGED_PW2=1
+	fi
+fi
+
+if [ "$CHANGED_SMARTDNS" -eq 1 ]; then
+	uci -q commit smartdns
+	logger -t storage-guard "Switched SmartDNS data paths to ${MODE}"
+	if [ "$RELOAD_SERVICES" = "1" ] && [ "$(uci -q get smartdns.@smartdns[0].enabled)" = "1" ]; then
+		/etc/init.d/smartdns restart >/dev/null 2>&1 &
+	fi
+fi
+
+if [ "$CHANGED_PW2" -eq 1 ]; then
+	uci -q commit passwall2
+	logger -t storage-guard "Switched PassWall2 asset/xray paths to ${MODE}"
+	if [ "$RELOAD_SERVICES" = "1" ] && [ "$(uci -q get passwall2.@global[0].enabled)" = "1" ]; then
+		/etc/init.d/passwall2 restart >/dev/null 2>&1 &
+	fi
+fi
+
+exit 0

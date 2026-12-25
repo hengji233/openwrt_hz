@@ -1,0 +1,368 @@
+name: Build Kwrt (CMCC RAX3000M NAND)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "编译模式：firmware=完整固件 | package=仅编译指定单包(.ipk)"
+        required: true
+        type: choice
+        default: "firmware"
+        options:
+          - firmware
+          - package
+      packages:
+        description: "单包模式下要编译的包名（空格分隔，如: hello-kwrt luci-app-passwall2）"
+        required: false
+        type: string
+        default: "hello-kwrt"
+      lan_ip:
+        description: "固件默认管理后台 IP"
+        required: true
+        type: string
+        default: "192.168.10.1"
+      openwrt_branch:
+        description: "上游 OpenWrt 源码分支或 Tag"
+        required: true
+        type: string
+        default: "openwrt-25.12"
+      create_release:
+        description: "固件编译完成后自动发布到 GitHub Releases"
+        required: false
+        type: boolean
+        default: true
+      clean_cache:
+        description: "清理旧工具链缓存并从头构建"
+        required: false
+        type: boolean
+        default: false
+      ssh_debug:
+        description: "开启 Upterm SSH 远程连接（用于进云端编译机实时排错）"
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  TARGET_PROFILE: mediatek_filogic
+  DEVICE_ID: cmcc_rax3000m-nand
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    # 手动触发必跑；git push 时仅当提交信息包含 [build] 才自动触发，避免普通改代码消耗免费额度
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-latest
+    name: Build (${{ inputs.build_mode || 'firmware' }}) - RAX3000M NAND
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build parameters
+        run: |
+          BUILD_MODE="${{ inputs.build_mode || 'firmware' }}"
+          PACKAGES="${{ inputs.packages || 'hello-kwrt' }}"
+          LAN_IP="${{ inputs.lan_ip || '192.168.10.1' }}"
+          OPENWRT_BRANCH="${{ inputs.openwrt_branch || 'openwrt-25.12' }}"
+          CREATE_RELEASE="${{ github.event_name == 'workflow_dispatch' && inputs.create_release || (github.event_name == 'push' && 'true') }}"
+
+          {
+            echo "BUILD_MODE=${BUILD_MODE}"
+            echo "PACKAGES=${PACKAGES}"
+            echo "CUSTOM_LAN_IP=${LAN_IP}"
+            echo "OPENWRT_BRANCH=${OPENWRT_BRANCH}"
+            echo "CREATE_RELEASE=${CREATE_RELEASE}"
+            echo "BUILD_TAG=$(date +'%Y.%m.%d-%H%M')"
+            echo "BUILD_DATE=$(date +'%Y-%m-%d %H:%M')"
+          } >> "$GITHUB_ENV"
+
+      - name: Free up runner disk space (~75GB+ available)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          echo "=== 清理前磁盘空间 ==="
+          df -hT
+          sudo docker system prune -af --volumes 2>/dev/null || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/lib/node_modules \
+            /usr/share/swift
+          echo "=== 清理后磁盘空间 ==="
+          df -hT
+
+      - name: Install OpenWrt build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget dwarves \
+            llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache rename \
+            libelf-dev device-tree-compiler libgmp3-dev libmpc-dev libfuse-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "$TZ"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Clone upstream OpenWrt (${{ env.OPENWRT_BRANCH }})
+        run: |
+          source "${GITHUB_WORKSPACE}/devices/common/settings.ini"
+          echo "Cloning ${REPO_URL} (${OPENWRT_BRANCH})..."
+          git clone --depth 1 -b "${OPENWRT_BRANCH}" "${REPO_URL}" openwrt
+
+      - name: Apply Kwrt base & custom RAX3000M-NAND overlays
+        run: |
+          function git_clone_path() {
+            trap 'rm -rf "$tmpdir"' EXIT
+            branch="$1" rurl="$2" mv="$3"
+            [[ "$mv" != "mv" ]] && shift 2 || shift 3
+            rootdir="$PWD"
+            tmpdir="$(mktemp -d)" || exit 1
+            if [ ${#branch} -lt 10 ]; then
+              git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+            else
+              git clone --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+              git checkout "$branch"
+            fi
+            git sparse-checkout init --cone
+            git sparse-checkout set "$@"
+            [[ "$mv" != "mv" ]] && cp -rn ./* "$rootdir/" || mv -n "$@"/* "$rootdir/$@/"
+            cd "$rootdir"
+          }
+          export -f git_clone_path
+
+          cp -rf devices/common/. openwrt/
+          cp -rf "devices/${TARGET_PROFILE}/." openwrt/
+          cp -rf devices openwrt/
+
+          cd openwrt
+          chmod +x devices/common/diy.sh
+          /bin/bash devices/common/diy.sh
+
+          cp -f devices/common/.config .config
+          echo >> .config
+          cat "devices/${TARGET_PROFILE}/.config" >> .config
+
+          if [ -f "devices/${TARGET_PROFILE}/diy.sh" ]; then
+            chmod +x "devices/${TARGET_PROFILE}/diy.sh"
+            /bin/bash "devices/${TARGET_PROFILE}/diy.sh"
+          fi
+          cp -Rf ./diy/* ./ || true
+
+          # 应用上游 common 与 mediatek_filogic 补丁
+          cp -rn devices/common/patches/* "devices/${TARGET_PROFILE}/patches/" 2>/dev/null || true
+          find "devices/${TARGET_PROFILE}/patches" -maxdepth 1 -type f -name '*.revert.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i '%'"
+          find "devices/${TARGET_PROFILE}/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'"
+
+          # 应用用户 custom/ 定制脚本、自定义软件包、覆盖文件及专属 .config
+          chmod +x "${GITHUB_WORKSPACE}/custom/diy.sh"
+          /bin/bash "${GITHUB_WORKSPACE}/custom/diy.sh"
+          echo >> .config
+          cat "${GITHUB_WORKSPACE}/custom/rax3000m-nand.config" >> .config
+
+          # 若为单包模式，确保目标包均在 .config 中开启为模块 (=m)
+          if [ "${BUILD_MODE}" = "package" ]; then
+            for pkg in ${PACKAGES}; do
+              echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+            done
+          fi
+
+      - name: Generate final .config (make defconfig)
+        run: |
+          cd openwrt
+          make defconfig
+          # 关闭与 mediatek_filogic 无关的其他无线驱动模块，加速编译
+          sed -n '/# Wireless Drivers/,/# end of Wireless Drivers/p' .config | sed -e 's/=m/=n/' >> .config
+          sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
+          make defconfig
+          grep -E "^CONFIG_TARGET_.*=y" .config
+
+      - name: Prepare toolchain cache action
+        run: |
+          git clone --depth 1 https://github.com/stupidloud/cachewrtbuild.git .github/actions/cachewrtbuild
+          sed -i 's/post-if:.*/post-if: "!cancelled() \&\& env.SAVE_CACHE == '\''true'\''"/' .github/actions/cachewrtbuild/action.yml
+
+      - name: Restore / manage toolchain cache
+        id: cache
+        uses: ./.github/actions/cachewrtbuild
+        with:
+          ccache: "false"
+          mixkey: "${{ env.TARGET_PROFILE }}-${{ env.OPENWRT_BRANCH }}"
+          clean: ${{ inputs.clean_cache == true }}
+          prefix: ${{ github.workspace }}/openwrt
+
+      - name: Start Upterm SSH debug session (optional)
+        if: inputs.ssh_debug == true
+        uses: owenthereal/action-upterm@v2
+        with:
+          limit-access-to-actor: true
+
+      - name: Download package sources
+        run: |
+          cd openwrt
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile (${{ env.BUILD_MODE }})
+        id: compile
+        run: |
+          set -o pipefail
+          cd openwrt
+          THREADS=$(($(nproc) + 1))
+          LOG_FILE="$GITHUB_WORKSPACE/compile_error.log"
+          CLEAN_LOG="$GITHUB_WORKSPACE/compile_error_clean.log"
+          BUILD_STATUS=0
+
+          if [ "${BUILD_MODE}" = "package" ]; then
+            echo "📦 单包极速编译模式: ${PACKAGES} (${THREADS} 线程)"
+            if ! find staging_dir -maxdepth 3 -name ".toolchain_compile" 2>/dev/null | grep -q .; then
+              echo "🔧 未命中工具链缓存，先构建 tools & toolchain..."
+              make tools/compile -j"${THREADS}" || make tools/compile -j1 V=s
+              make toolchain/compile -j"${THREADS}" || make toolchain/compile -j1 V=s
+            fi
+            for pkg in ${PACKAGES}; do
+              echo "🚀 正在编译软件包: ${pkg}"
+              if ! make "package/${pkg}/compile" -j"${THREADS}"; then
+                echo "::warning::${pkg} 多线程编译失败，切换单线程详细输出 (make package/${pkg}/compile -j1 V=s)..."
+                if ! make "package/${pkg}/compile" -j1 V=s 2>&1 | tee -a "$LOG_FILE"; then
+                  BUILD_STATUS=1
+                  break
+                fi
+              fi
+            done
+          else
+            echo "🚀 完整固件编译模式: CMCC RAX3000M NAND (${THREADS} 线程)"
+            if ! make -j"${THREADS}"; then
+              echo "::warning::多线程编译失败，切换单线程详细输出 (make -j1 V=s) 定位具体错误..."
+              if ! make -j1 V=s 2>&1 | tee "$LOG_FILE"; then
+                BUILD_STATUS=1
+              fi
+            fi
+          fi
+
+          # 清理缓存冗余大文件
+          rm -rf staging_dir/toolchain-*/bin/*openwrt-linux-musl-lto-dump
+          rm -rf staging_dir/toolchain-*/initial
+
+          if find staging_dir -maxdepth 3 -name ".toolchain_compile" 2>/dev/null | grep -q . \
+             || [ "${{ steps.cache.outputs.hit }}" = "true" ]; then
+            echo "SAVE_CACHE=true" >> "$GITHUB_ENV"
+          fi
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            sed -E 's/\x1B\[[0-9;]*[a-zA-Z]//g' "$LOG_FILE" > "$CLEAN_LOG"
+            FAILED_PKG=$(grep -Eo "ERROR: [^ ]+ failed to build" "$CLEAN_LOG" | tail -n 1 | awk '{print $2}' || true)
+            [ -z "$FAILED_PKG" ] && FAILED_PKG="请查看下方详细报错日志"
+            KEY_ERRORS=$(grep -n -E "(^| )(error:|fatal error:|undefined reference to|CMake Error|ERROR:|Cannot satisfy the following dependencies|Patch failed|Hunk #[0-9]+ FAILED|configure: error:)" "$CLEAN_LOG" | tail -n 45 || true)
+
+            {
+              echo "## ❌ Kwrt 编译失败诊断 (\`${BUILD_MODE}\`)"
+              echo "- **失败模块**: \`${FAILED_PKG}\`"
+              echo ""
+              echo "### 🔍 关键报错摘录"
+              echo '```text'
+              echo "${KEY_ERRORS:-未匹配到标准错误关键字，请查看日志尾部。}"
+              echo '```'
+              echo ""
+              echo "### 📜 单线程日志尾部 (最后 150 行)"
+              echo '```text'
+              tail -n 150 "$CLEAN_LOG"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            df -hT
+            exit 1
+          fi
+          df -hT
+
+      - name: Upload error log on failure
+        if: failure() && hashFiles('compile_error_clean.log') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-log-${{ env.BUILD_TAG }}
+          path: compile_error_clean.log
+          retention-days: 7
+
+      - name: Collect build outputs
+        id: collect
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out/firmware" "$GITHUB_WORKSPACE/out/packages"
+
+          if [ "${BUILD_MODE}" = "package" ]; then
+            for pkg in ${PACKAGES}; do
+              find openwrt/bin -type f -name "${pkg}_*.ipk" -exec cp -v {} "$GITHUB_WORKSPACE/out/packages/" \;
+            done
+            # 兜底收集所有本次生成的自定义包
+            if [ -z "$(ls -A "$GITHUB_WORKSPACE/out/packages")" ]; then
+              find openwrt/bin/packages -type f -name "*.ipk" -exec cp -v {} "$GITHUB_WORKSPACE/out/packages/" \;
+            fi
+            (cd "$GITHUB_WORKSPACE/out/packages" && sha256sum *.ipk > sha256sums.txt 2>/dev/null || true)
+            ls -lh "$GITHUB_WORKSPACE/out/packages"
+          else
+            TARGET_OUT="openwrt/bin/targets/mediatek/filogic"
+            cp -v ${TARGET_OUT}/*rax3000m-nand* "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || cp -rv ${TARGET_OUT}/* "$GITHUB_WORKSPACE/out/firmware/"
+            cp -v ${TARGET_OUT}/sha256sums "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || true
+            cp -v openwrt/.config "$GITHUB_WORKSPACE/out/firmware/rax3000m-nand.build.config"
+            # 同时打包 custom/packages 下生成的自定义 .ipk 包
+            for custom_pkg_dir in custom/packages/*/; do
+              [ -d "$custom_pkg_dir" ] || continue
+              pkg_name="$(basename "$custom_pkg_dir")"
+              find openwrt/bin -type f -name "${pkg_name}_*.ipk" -exec cp -v {} "$GITHUB_WORKSPACE/out/packages/" \;
+            done
+            ls -lh "$GITHUB_WORKSPACE/out/firmware" "$GITHUB_WORKSPACE/out/packages"
+          fi
+
+      - name: Upload packages artifact
+        if: env.BUILD_MODE == 'package' || hashFiles('out/packages/*.ipk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwrt-packages-${{ env.BUILD_TAG }}
+          path: out/packages/
+          retention-days: 14
+
+      - name: Upload firmware artifact
+        if: env.BUILD_MODE == 'firmware'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwrt-rax3000m-nand-${{ env.BUILD_TAG }}
+          path: out/firmware/
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: env.BUILD_MODE == 'firmware' && env.CREATE_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: rax3000m-nand-${{ env.BUILD_TAG }}
+          name: "Kwrt 25.12 RAX3000M-NAND (${{ env.BUILD_DATE }})"
+          body: |
+            ### Kwrt 25.12 自定义云编译固件
+            - **适用机型**: `CMCC RAX3000M (NAND version)` (`cmcc,rax3000m-nand`, 114MB UBI)
+            - **上游分支**: `${{ env.OPENWRT_BRANCH }}`
+            - **默认管理 IP**: `${{ env.CUSTOM_LAN_IP }}`
+            - **升级说明**: Web 后台或 `scripts/sysupgrade-router.sh` 升级请选择 `*-squashfs-sysupgrade.bin`。
+          files: |
+            out/firmware/*
+            out/packages/*.ipk

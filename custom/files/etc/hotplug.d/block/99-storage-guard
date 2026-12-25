@@ -1,0 +1,7 @@
+#!/bin/sh
+# 当 USB 存储 (/mnt/sda1) 热插拔或异步延迟挂载完成时自动切换并重载服务
+case "$ACTION" in
+	add|mount|umount|remove)
+		[ -x /usr/libexec/storage-guard ] && /usr/libexec/storage-guard 1
+		;;
+esac

@@ -1,0 +1,56 @@
+#!/bin/sh
+# =====================================================================
+# 首次启动默认初始化脚本（不保留配置刷机或恢复出厂设置后自动执行一次）
+# 文件名以 zzzz- 开头，确保在 99-default-settings 之后最后执行
+# =====================================================================
+
+# 1. 默认设置 Vantage 主题（对齐当前路由器界面）
+if [ -d /www/luci-static/vantage ]; then
+	uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+	uci -q commit luci
+fi
+
+# 2. 确保全新刷机时 LAN IP 为 192.168.10.1（保留配置升级时不会覆盖已有 IP）
+if [ "$(uci -q get network.lan.ipaddr)" = "10.0.0.1" ]; then
+	uci -q set network.lan.ipaddr='192.168.10.1'
+	uci -q commit network
+fi
+
+# 3. 对齐当前路由器的 IPv6 默认策略（如需启用 LAN IPv6 分发可注释掉以下四行）
+uci -q set dhcp.lan.ra='disabled'
+uci -q set dhcp.lan.dhcpv6='disabled'
+uci -q set dhcp.lan.ndp='disabled'
+uci -q set network.wan6.auto='0'
+uci -q commit dhcp
+uci -q commit network
+
+# 4. 确保开启 MT7915E WED 无线硬件加速与全局 RPS 数据包引导
+if [ -f /etc/modules.conf ] && ! grep -qs 'mt7915e wed_enable=Y' /etc/modules.conf; then
+	echo 'options mt7915e wed_enable=Y' >> /etc/modules.conf
+fi
+uci -q set network.globals.packet_steering='1'
+uci -q commit network
+
+# 5. 全新刷机/恢复出厂时默认优化无线频宽与信道（保留配置升级时不会覆盖你已有的 Wi-Fi 设置）
+DEFAULT_SSID_5G="$(uci -q get wireless.default_radio1.ssid)"
+if [ "$DEFAULT_SSID_5G" = "Kwrt" ] || [ "$DEFAULT_SSID_5G" = "OpenWrt" ]; then
+	# 5GHz: 固定 36 信道 + HE160 满血 2402Mbps（Kwrt CN regdb 已免除该频段 DFS 等待）
+	uci -q set wireless.radio1.channel='36'
+	uci -q set wireless.radio1.htmode='HE160'
+	uci -q set wireless.radio1.country='CN'
+	# 2.4GHz: 固定 HE20 提升抗干扰与智能家居稳定性
+	uci -q set wireless.radio0.htmode='HE20'
+	uci -q set wireless.radio0.country='CN'
+	uci -q commit wireless
+fi
+
+# 6. 启用方案一存储挂载兜底守护服务（S18storage-guard）与双核硬中断分流（S97irq-affinity）
+if [ -x /etc/init.d/storage-guard ]; then
+	/etc/init.d/storage-guard enable
+	/usr/libexec/storage-guard 0
+fi
+if [ -x /etc/init.d/irq-affinity ]; then
+	/etc/init.d/irq-affinity enable
+fi
+
+exit 0

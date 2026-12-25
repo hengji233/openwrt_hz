@@ -1,0 +1,11 @@
+#!/bin/sh
+# 当无线/有线接口重新拉起 (wifi reload / network restart) 后重新确保 IRQ 分核绑定
+case "$ACTION" in
+	add|up)
+		case "$INTERFACE" in
+			eth*|lan*|phy*-ap*)
+				[ -x /usr/libexec/irq-affinity-mt7981 ] && /usr/libexec/irq-affinity-mt7981
+				;;
+		esac
+		;;
+esac

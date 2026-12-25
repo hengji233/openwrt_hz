@@ -1,0 +1,23 @@
+#!/bin/sh
+# Keep DHCP-provided WAN DNS alongside explicitly configured SmartDNS servers.
+target=/etc/smartdns/wan-upstreams.conf
+mkdir -p /etc/smartdns
+[ -f "$target" ] || echo '# Managed from network.interface.wan dns-server; do not edit.' > "$target"
+
+stage=$(mktemp /tmp/smartdns-wan.XXXXXX) || exit 1
+trap 'rm -f "$stage"' EXIT HUP INT TERM
+lan_ip=$(uci -q get network.lan.ipaddr | cut -d/ -f1)
+wan_ip=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][*].address')
+{
+	echo '# Managed from network.interface.wan dns-server; do not edit.'
+	ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["dns-server"][*]' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[$0]++' | while read -r addr; do
+		case "$addr" in 0.0.0.0|127.*|"$lan_ip"|"$wan_ip") continue ;; esac
+		echo "server $addr:53"
+	done
+} > "$stage"
+cmp -s "$stage" "$target" && exit 0
+cp "$stage" "$target" || exit 1
+if [ "${NO_RELOAD:-0}" != 1 ] && [ "$(uci -q get smartdns.@smartdns[0].enabled)" = 1 ]; then
+	/etc/init.d/smartdns reload
+	logger -t smartdns-wan 'Updated SmartDNS upstreams from WAN DHCP DNS'
+fi

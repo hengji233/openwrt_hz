@@ -1,0 +1,31 @@
+#!/bin/sh
+# =====================================================================
+# MT7981B (双核 Cortex-A53) 硬中断分核绑定脚本
+# - CPU0 (mask 1): 有线以太网 DMA & PPE (15100000.ethernet)
+# - CPU1 (mask 2): 无线 Wi-Fi 6 (mt7915e) & USB 控制器 (xhci-hcd)
+# 解决默认所有硬中断 100% 挤在 CPU0 导致高并发无线+代理时的单核软中断争抢
+# =====================================================================
+
+# 仅在双核及以上 CPU 生效
+CPU_COUNT="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+[ "$CPU_COUNT" -ge 2 ] || exit 0
+
+bind_irq() {
+	pattern="$1"
+	mask="$2"
+	label="$3"
+	awk -v pat="$pattern" '$0 ~ pat { sub(/:/, "", $1); print $1 }' /proc/interrupts | while read -r irq; do
+		[ -n "$irq" ] && [ -w "/proc/irq/${irq}/smp_affinity" ] || continue
+		echo "$mask" > "/proc/irq/${irq}/smp_affinity" 2>/dev/null && \
+			logger -t irq-affinity "Pinned IRQ ${irq} (${label}) -> CPU mask 0x${mask}"
+	done
+}
+
+# 有线网卡固定在 CPU0 (0x1)
+bind_irq "15100000\.ethernet" 1 "ethernet"
+
+# 无线 mt7915e 与 USB xhci 分流到 CPU1 (0x2)
+bind_irq "mt7915e|18000000\.wifi" 2 "mt7915e-wifi"
+bind_irq "xhci-hcd" 2 "xhci-usb"
+
+exit 0
