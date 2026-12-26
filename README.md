@@ -2,6 +2,10 @@
 
 本工程针对 **`CMCC RAX3000M (NAND version)`**（`cmcc,rax3000m-nand`，`mediatek/filogic`，114MB NMBM UBI 分区布局）搭建，采用 **「本地维护代码与配置 + GitHub Actions 云端编译 + 本地 SSH 联调部署」** 工作流，本地占用不到 10 MB 磁盘空间。
 
+> **跨会话记忆与完整调研档案**：
+> - [AGENTS.md](AGENTS.md)：AI 助手跨对话自动加载的硬件约束、存储/加速架构准则与云编译避坑规范。
+> - [docs/ARCHITECTURE_AND_NOTES.md](docs/ARCHITECTURE_AND_NOTES.md)：`192.168.10.1` 实机摸排数据、`/mnt/sda1` 方案一设计、MT7981 硬加速/双核中断/无线调优结论及实机待切换项清单。
+
 ---
 
 ## 一、目录结构
