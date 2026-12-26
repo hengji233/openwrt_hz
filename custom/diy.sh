@@ -33,6 +33,8 @@ if [ -d "${CUSTOM_DIR}/packages" ] && [ -n "$(ls -A "${CUSTOM_DIR}/packages" 2>/
     echo ">>> [custom/diy.sh] 同步自定义软件包 -> package/custom/"
     mkdir -p package/custom
     cp -rf "${CUSTOM_DIR}/packages/"* package/custom/
+    # Keep only the local xray-core recipe so PassWall2 cannot pull the feed build.
+    rm -f package/feeds/{kiddin9,packages}/xray-core
 fi
 
 # 4. 注入 custom/files/ 下的固件内置覆盖文件 (打包到路由器根目录 /)

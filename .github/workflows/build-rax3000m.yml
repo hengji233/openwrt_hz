@@ -186,7 +186,7 @@ jobs:
           # 若为单包模式，确保目标包均在 .config 中开启为模块 (=m)
           if [ "${BUILD_MODE}" = "package" ]; then
             for pkg in ${PACKAGES}; do
-              echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+              echo "CONFIG_PACKAGE_${pkg##*/}=m" >> .config
             done
           fi
 
@@ -318,7 +318,7 @@ jobs:
 
           if [ "${BUILD_MODE}" = "package" ]; then
             for pkg in ${PACKAGES}; do
-              find openwrt/bin -type f -name "${pkg}_*.ipk" -exec cp -v {} "$GITHUB_WORKSPACE/out/packages/" \;
+              find openwrt/bin -type f -name "${pkg##*/}_*.ipk" -exec cp -v {} "$GITHUB_WORKSPACE/out/packages/" \;
             done
             # 兜底收集所有本次生成的自定义包
             if [ -z "$(ls -A "$GITHUB_WORKSPACE/out/packages")" ]; then
