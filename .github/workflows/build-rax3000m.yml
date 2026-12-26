@@ -323,8 +323,8 @@ jobs:
             ls -lh "$GITHUB_WORKSPACE/out/packages"
           else
             TARGET_OUT="openwrt/bin/targets/mediatek/filogic"
-            cp -v ${TARGET_OUT}/*rax3000m-nand* "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || cp -rv ${TARGET_OUT}/* "$GITHUB_WORKSPACE/out/firmware/"
-            cp -v ${TARGET_OUT}/sha256sums "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || true
+            cp -v ${TARGET_OUT}/*rax3000m-nand* "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || find "${TARGET_OUT}" -maxdepth 1 -type f -exec cp -v {} "$GITHUB_WORKSPACE/out/firmware/" \;
+            cp -v ${TARGET_OUT}/*.manifest ${TARGET_OUT}/profiles.json ${TARGET_OUT}/sha256sums "$GITHUB_WORKSPACE/out/firmware/" 2>/dev/null || true
             cp -v openwrt/.config "$GITHUB_WORKSPACE/out/firmware/rax3000m-nand.build.config"
             # 同时打包 custom/packages 下生成的自定义 .ipk 包
             for custom_pkg_dir in custom/packages/*/; do
