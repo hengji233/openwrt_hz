@@ -126,7 +126,7 @@ jobs:
         run: |
           source "${GITHUB_WORKSPACE}/devices/common/settings.ini"
           echo "Cloning ${REPO_URL} (${OPENWRT_BRANCH})..."
-          git clone --depth 1 -b "${OPENWRT_BRANCH}" "${REPO_URL}" openwrt
+          git clone --filter=blob:none -b "${OPENWRT_BRANCH}" "${REPO_URL}" openwrt
 
       - name: Apply Kwrt base & custom RAX3000M-NAND overlays
         run: |
@@ -236,7 +236,7 @@ jobs:
 
           if [ "${BUILD_MODE}" = "package" ]; then
             echo "📦 单包极速编译模式: ${PACKAGES} (${THREADS} 线程)"
-            if ! find staging_dir -maxdepth 3 -name ".toolchain_compile" 2>/dev/null | grep -q .; then
+            if ! compgen -G "staging_dir/toolchain-*/bin/*-openwrt-linux-*gcc" > /dev/null; then
               echo "🔧 未命中工具链缓存，先构建 tools & toolchain..."
               make tools/compile -j"${THREADS}" || make tools/compile -j1 V=s
               make toolchain/compile -j"${THREADS}" || make toolchain/compile -j1 V=s
@@ -265,9 +265,11 @@ jobs:
           rm -rf staging_dir/toolchain-*/bin/*openwrt-linux-musl-lto-dump
           rm -rf staging_dir/toolchain-*/initial
 
-          if find staging_dir -maxdepth 3 -name ".toolchain_compile" 2>/dev/null | grep -q . \
-             || [ "${{ steps.cache.outputs.hit }}" = "true" ]; then
+          if compgen -G "staging_dir/toolchain-*/bin/*-openwrt-linux-*gcc" > /dev/null \
+             || find staging_dir -maxdepth 3 -name ".toolchain_compile*" 2>/dev/null | grep -q . \
+             || [ "${{ steps.cache.outputs.hit }}" = "1" ]; then
             echo "SAVE_CACHE=true" >> "$GITHUB_ENV"
+            echo "✅ 检测到完整交叉工具链，任务结束时将保存工具链缓存。"
           fi
 
           if [ "$BUILD_STATUS" -ne 0 ]; then
