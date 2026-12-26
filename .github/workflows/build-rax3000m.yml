@@ -100,7 +100,6 @@ jobs:
             /opt/hostedtoolcache/CodeQL \
             /usr/local/share/powershell \
             /usr/local/share/chromium \
-            /usr/local/lib/node_modules \
             /usr/share/swift
           echo "=== 清理后磁盘空间 ==="
           df -hT
@@ -118,6 +117,10 @@ jobs:
             libelf-dev device-tree-compiler libgmp3-dev libmpc-dev libfuse-dev
           sudo -E apt-get -qq autoremove --purge
           sudo -E apt-get -qq clean
+          if ! command -v npm >/dev/null 2>&1; then
+            sudo -E apt-get -qq install -y nodejs npm
+          fi
+          echo "Host Node/NPM: $(node -v) / $(npm -v)"
           sudo timedatectl set-timezone "$TZ"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
@@ -275,7 +278,9 @@ jobs:
           if [ "$BUILD_STATUS" -ne 0 ]; then
             sed -E 's/\x1B\[[0-9;]*[a-zA-Z]//g' "$LOG_FILE" > "$CLEAN_LOG"
             FAILED_PKG=$(grep -Eo "ERROR: [^ ]+ failed to build" "$CLEAN_LOG" | tail -n 1 | awk '{print $2}' || true)
-            [ -z "$FAILED_PKG" ] && FAILED_PKG="请查看下方详细报错日志"
+            if [ -z "$FAILED_PKG" ]; then
+              FAILED_PKG="请查看下方详细报错日志"
+            fi
             KEY_ERRORS=$(grep -n -E "(^| )(error:|fatal error:|undefined reference to|CMake Error|ERROR:|Cannot satisfy the following dependencies|Patch failed|Hunk #[0-9]+ FAILED|configure: error:)" "$CLEAN_LOG" | tail -n 45 || true)
 
             {
